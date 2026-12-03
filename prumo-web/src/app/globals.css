@@ -142,7 +142,8 @@ p {
   margin-top: 1rem;
 }
 
-.account-form input {
+.account-form input,
+.account-form select {
   width: 100%;
 }
 

@@ -2,11 +2,18 @@ import Link from "next/link";
 import { formatCents, readFinances } from "../../lib/finance/read-finances";
 import { serverReadClient } from "../../lib/api/session";
 import { AccountCreateForm } from "./AccountCreateForm";
+import { IncomeCreateForm } from "./IncomeCreateForm";
+import type { components } from "../../lib/api/generated";
 
 export const dynamic = "force-dynamic";
 
 type Props = {
-  searchParams: Promise<{ household?: string; date?: string }>;
+  searchParams: Promise<{
+    household?: string;
+    date?: string;
+    account?: string;
+    cursor?: string;
+  }>;
 };
 
 export default async function FinancePage({ searchParams }: Props) {
@@ -16,8 +23,27 @@ export default async function FinancePage({ searchParams }: Props) {
     params.household,
     params.date,
   );
+  type MovementPage = components["schemas"]["MovementPageResponse"];
+  const selectedAccount =
+    data.kind === "ready"
+      ? (data.accounts.find(({ account }) => account.id === params.account)
+          ?.account ?? data.accounts[0]?.account)
+      : undefined;
+  const movementResult =
+    data.kind === "ready" && data.household && selectedAccount
+      ? await serverReadClient().get<MovementPage>(
+          `/api/households/${data.household.id}/accounts/${selectedAccount.id}/movements?limit=100${params.cursor && params.account === selectedAccount.id ? `&cursor=${encodeURIComponent(params.cursor)}` : ""}`,
+        )
+      : null;
+  const movements = movementResult?.data ?? null;
+  const nextParams = new URLSearchParams();
+  if (data.kind === "ready" && data.household)
+    nextParams.set("household", data.household.id);
+  if (data.kind === "ready" && data.date) nextParams.set("date", data.date);
+  if (selectedAccount) nextParams.set("account", selectedAccount.id);
+  if (movements?.nextCursor) nextParams.set("cursor", movements.nextCursor);
 
-  if (data.kind === "signed-out") {
+  if (data.kind === "signed-out" || movementResult?.status === 401) {
     return (
       <main className="finance-page">
         <h1>Finanças</h1>
@@ -26,7 +52,10 @@ export default async function FinancePage({ searchParams }: Props) {
       </main>
     );
   }
-  if (data.kind === "error") {
+  if (
+    data.kind === "error" ||
+    (movementResult && movementResult.data === null)
+  ) {
     return (
       <main className="finance-page">
         <h1>Finanças</h1>
@@ -113,6 +142,97 @@ export default async function FinancePage({ searchParams }: Props) {
                   key={data.household.id}
                   householdId={data.household.id}
                 />
+              )}
+              {data.accounts.length > 0 && (
+                <>
+                  {data.household.role !== "VIEWER" && (
+                    <IncomeCreateForm
+                      key={data.household.id}
+                      householdId={data.household.id}
+                      accounts={data.accounts.map(({ account }) => account)}
+                    />
+                  )}
+                  <section
+                    aria-labelledby="movements-title"
+                    className="create-account"
+                  >
+                    <h2 id="movements-title">Movimentos e conferência</h2>
+                    <p>
+                      Use Consultar movimentos para obter uma leitura nova da
+                      conta e percorra as páginas antes de descartar uma
+                      tentativa incerta. Uma linha ausente não comprova que o
+                      envio falhou. A ordem abaixo é de registro para movimentos
+                      do mesmo dia.
+                    </p>
+                    <form action="/financas" method="get" className="date-form">
+                      <input
+                        type="hidden"
+                        name="household"
+                        value={data.household.id}
+                      />
+                      {data.date && (
+                        <input type="hidden" name="date" value={data.date} />
+                      )}
+                      <label htmlFor="movement-account">
+                        Conta para conferir
+                      </label>
+                      <select
+                        id="movement-account"
+                        name="account"
+                        defaultValue={selectedAccount?.id}
+                      >
+                        {data.accounts.map(({ account }) => (
+                          <option key={account.id} value={account.id}>
+                            {account.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button type="submit">Consultar movimentos</button>
+                    </form>
+                    {!movements ? (
+                      <p role="alert">
+                        Não foi possível consultar os movimentos desta conta.
+                      </p>
+                    ) : (
+                      <>
+                        {movements.items.length === 0 ? (
+                          <p>Nenhum movimento nesta página.</p>
+                        ) : (
+                          <ul className="account-list">
+                            {movements.items.map((item) => (
+                              <li key={item.movementId}>
+                                <div>
+                                  <strong>{item.description}</strong>
+                                  <small>
+                                    {item.effectiveDate} · ordem de registro{" "}
+                                    {item.sequence}
+                                  </small>
+                                  <small>Evento: {item.eventId}</small>
+                                </div>
+                                <span>
+                                  {formatCents(item.movementAmountCents)} ·{" "}
+                                  {item.state === "APPLIED"
+                                    ? "incluído"
+                                    : "pendente anterior ao marco"}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {movements.nextCursor ? (
+                          <Link href={`/financas?${nextParams.toString()}`}>
+                            Próxima página de movimentos
+                          </Link>
+                        ) : (
+                          <p>
+                            Fim da lista nesta leitura. Registros retroativos
+                            durante a paginação exigem reiniciar a consulta.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </section>
+                </>
               )}
             </section>
           ) : (

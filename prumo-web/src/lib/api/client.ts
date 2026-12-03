@@ -23,3 +23,25 @@ export interface CreateAccountClient {
     input: CreateAccountInput,
   ): Promise<number>;
 }
+
+export type CreateIncomeInput = {
+  accountId: string;
+  amountCents: string;
+  currency: "BRL";
+  effectiveDate: string;
+  description: string;
+};
+
+export type IncomeCreated = {
+  eventId: string;
+  state: "APPLIED" | "PENDING_PRE_OPENING";
+  effectiveDate: string;
+};
+
+export interface CreateIncomeClient {
+  create(
+    householdId: string,
+    key: string,
+    input: CreateIncomeInput,
+  ): Promise<ApiResult<IncomeCreated>>;
+}

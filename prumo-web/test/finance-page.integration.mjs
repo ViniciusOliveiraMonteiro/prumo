@@ -29,6 +29,7 @@ function json(response, status, body) {
 test("financial HTML isolates sessions, household selectors and cache", async () => {
   const apiRequests = [];
   const revoked = new Set();
+  const deniedMovements = new Set();
   const api = createServer((request, response) => {
     const token = request.headers.cookie?.match(/__Host-sid=([^;]+)/)?.[1];
     const actor =
@@ -68,6 +69,42 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
         calculable: true,
         balanceCents: actor === "A" ? "12345" : "-500",
         negativeBalance: actor === "B",
+      });
+    }
+    if (
+      url.pathname ===
+      `/api/households/${householdId}/accounts/${accountId}/movements`
+    ) {
+      if (deniedMovements.has(actor)) return json(response, 404, {});
+      if (url.searchParams.has("cursor")) {
+        return json(response, 200, {
+          items: [
+            {
+              eventId: "second-event",
+              movementId: "second-movement",
+              description: "Segunda página",
+              effectiveDate: "2026-02-02",
+              sequence: "2",
+              movementAmountCents: "200",
+              state: "APPLIED",
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      return json(response, 200, {
+        items: [
+          {
+            eventId: actor === "A" ? "event-alice" : "event-bruno",
+            movementId: actor === "A" ? "movement-alice" : "movement-bruno",
+            description: actor === "A" ? "Receita Alice" : "Receita Bruno",
+            effectiveDate: "2026-02-01",
+            sequence: "1",
+            movementAmountCents: "1000",
+            state: "PENDING_PRE_OPENING",
+          },
+        ],
+        nextCursor: "2026-02-01:1",
       });
     }
     return json(response, 404, {});
@@ -129,10 +166,35 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
     const alice = await page(householdA, "session-a");
     assert.match(alice, /Conta de Alice/);
     assert.match(alice, /R\$ 123,45/);
+    assert.match(alice, /Receita Alice/);
+    assert.match(alice, /pendente anterior ao marco/);
+    assert.match(alice, /Próxima página de movimentos/);
     assert.doesNotMatch(alice, /Conta de Bruno/);
+    const nextPage = await fetch(
+      `http://127.0.0.1:${webPort}/financas?household=${householdA}&date=2026-02-01&account=${accountA}&cursor=2026-02-01%3A1`,
+      { headers: { cookie: "__Host-sid=session-a" } },
+    );
+    assert.equal(nextPage.status, 200);
+    const secondPage = await nextPage.text();
+    assert.match(secondPage, /Segunda página/);
+    assert.doesNotMatch(
+      secondPage,
+      /Receita Alice|Próxima página de movimentos/,
+    );
+    deniedMovements.add("A");
+    const unavailableMovements = await page(householdA, "session-a");
+    assert.match(
+      unavailableMovements,
+      /Não foi possível consultar suas contas agora/,
+    );
+    assert.doesNotMatch(unavailableMovements, /Conta de Alice|Receita Alice/);
+    deniedMovements.delete("A");
 
     const brunoWithAliceSelector = await page(householdA, "session-b");
-    assert.doesNotMatch(brunoWithAliceSelector, /Conta de Alice|R\$ 123,45/);
+    assert.doesNotMatch(
+      brunoWithAliceSelector,
+      /Conta de Alice|Receita Alice|R\$ 123,45/,
+    );
     assert.match(brunoWithAliceSelector, /Casa B/);
     assert.equal(
       apiRequests.some(

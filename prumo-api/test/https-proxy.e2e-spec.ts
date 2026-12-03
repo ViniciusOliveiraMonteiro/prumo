@@ -38,6 +38,34 @@ const people = [0, 1].map(() => ({
   id: '',
 }));
 
+async function removeFinanceEvents(householdId: string): Promise<void> {
+  const cleanup = await admin.connect();
+  try {
+    await cleanup.query('BEGIN');
+    await cleanup.query(
+      'DELETE FROM finance.income_requests WHERE household_id = $1',
+      [householdId],
+    );
+    await cleanup.query(
+      'DELETE FROM finance.movements WHERE household_id = $1',
+      [householdId],
+    );
+    await cleanup.query(
+      'DELETE FROM finance.event_versions WHERE household_id = $1',
+      [householdId],
+    );
+    await cleanup.query('DELETE FROM finance.events WHERE household_id = $1', [
+      householdId,
+    ]);
+    await cleanup.query('COMMIT');
+  } catch (error) {
+    await cleanup.query('ROLLBACK');
+    throw error;
+  } finally {
+    cleanup.release();
+  }
+}
+
 async function freePort(): Promise<number> {
   const server = createHttpServer();
   await new Promise<void>((resolveReady) =>
@@ -515,11 +543,16 @@ test(
             .getByRole('link', { name: 'Proxy invitation test' })
             .click();
           await page.getByLabel('Saldo em').fill('2026-02-01');
-          await page.getByRole('button', { name: 'Consultar' }).click();
+          await page
+            .getByRole('button', { name: 'Consultar', exact: true })
+            .click();
           await page.getByText('R$ 123,45').waitFor();
-          expect(await page.getByText('Conta da primeira casa').count()).toBe(
-            1,
-          );
+          expect(
+            await page
+              .locator('.account-list li')
+              .filter({ hasText: 'Conta da primeira casa' })
+              .count(),
+          ).toBe(1);
           expect(await page.getByText('Conta da segunda casa').count()).toBe(0);
           const sessionCookies = await context.cookies();
           expect(
@@ -594,7 +627,9 @@ test(
           );
           await page.getByRole('button', { name: 'Tentar novamente' }).click();
           await page
-            .getByText('Conta criada no browser', { exact: true })
+            .locator('.account-list li')
+            .filter({ hasText: 'Conta criada no browser' })
+            .first()
             .waitFor();
           expect(requestKeys).toHaveLength(2);
           expect(requestKeys[0]).toBe(requestKeys[1]);
@@ -622,6 +657,10 @@ test(
           ).toEqual([
             expect.objectContaining({ openingBalanceCents: '123456' }),
           ]);
+          const primaryAccount = (
+            JSON.parse(accounts.body) as Array<{ id: string; name: string }>
+          ).find((account) => account.name === 'Conta da primeira casa');
+          if (!primaryAccount) throw new Error('Primary account missing');
           const persistedWhilePending = new Promise<void>(
             (resolvePersisted) => {
               signalPersisted = resolvePersisted;
@@ -643,7 +682,9 @@ test(
             .getByRole('link', { name: 'Proxy invitation test' })
             .click();
           await page
-            .getByText('Conta de resposta incerta', { exact: true })
+            .locator('.account-list li')
+            .filter({ hasText: 'Conta de resposta incerta' })
+            .first()
             .waitFor();
           await page
             .getByRole('button', { name: 'Conferi a lista de contas' })
@@ -731,6 +772,204 @@ test(
             .getByRole('button', { name: 'Conferi a lista de contas' })
             .click();
           forcedStatus = null;
+          await page.getByLabel('Saldo em').fill('2026-02-01');
+          await page
+            .getByRole('button', { name: 'Consultar', exact: true })
+            .click();
+          await page.getByText('R$ 123,45').waitFor();
+
+          const incomeKeys: string[] = [];
+          let incomeResponseLost = false;
+          let holdIncomeResponse = false;
+          let forcedIncomeStatus: number | null = null;
+          let signalIncomePersisted: (() => void) | undefined;
+          let releaseIncomeResponse: (() => void) | undefined;
+          await page.route(
+            `**/api/households/${invitationHouseholdId}/transactions/income`,
+            async (route) => {
+              incomeKeys.push(
+                route.request().headers()['idempotency-key'] ?? '',
+              );
+              if (forcedIncomeStatus !== null) {
+                await route.fulfill({ status: forcedIncomeStatus, body: '' });
+                return;
+              }
+              if (holdIncomeResponse) {
+                holdIncomeResponse = false;
+                const response = await route.fetch();
+                expect(response.status()).toBe(201);
+                signalIncomePersisted?.();
+                await new Promise<void>((resolveRelease) => {
+                  releaseIncomeResponse = resolveRelease;
+                });
+                await route.fulfill({ status: 503, body: '' }).catch(() => {});
+                return;
+              }
+              if (!incomeResponseLost) {
+                incomeResponseLost = true;
+                const response = await route.fetch();
+                expect(response.status()).toBe(201);
+                expect(response.headers()['cache-control']).toContain(
+                  'no-store',
+                );
+                await route.fulfill({ status: 503, body: '' });
+              } else {
+                await route.continue();
+              }
+            },
+          );
+          await page
+            .getByLabel('Conta', { exact: true })
+            .selectOption(primaryAccount.id);
+          await page
+            .getByLabel('Descrição')
+            .fill('Receita de teste no browser');
+          await page.getByLabel('Valor recebido (R$)').fill('10,00');
+          await page.getByLabel('Dia efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await page
+            .getByRole('button', { name: 'Tentar novamente' })
+            .waitFor();
+          expect(await page.getByLabel('Dia efetivo').isDisabled()).toBe(true);
+          expect(
+            await page.getByLabel('Conta', { exact: true }).isDisabled(),
+          ).toBe(true);
+          await page.getByRole('button', { name: 'Tentar novamente' }).click();
+          await page
+            .getByText('Receita registrada e incluída no saldo')
+            .waitFor();
+          await page.getByText('R$ 133,45').waitFor();
+          expect(incomeKeys).toHaveLength(2);
+          expect(incomeKeys[0]).toBe(incomeKeys[1]);
+          expect(
+            await page.getByText('Receita de teste no browser').count(),
+          ).toBe(1);
+          const movementsAfterIncome = await call(
+            `/api/households/${invitationHouseholdId}/accounts/${primaryAccount.id}/movements`,
+            'GET',
+            undefined,
+            firstCookie,
+          );
+          expect(movementsAfterIncome.status).toBe(200);
+          expect(
+            (
+              JSON.parse(movementsAfterIncome.body) as {
+                items: Array<{ description: string }>;
+              }
+            ).items.filter(
+              (item) => item.description === 'Receita de teste no browser',
+            ),
+          ).toHaveLength(1);
+          await page.getByLabel('Descrição').fill('Receita anterior ao marco');
+          await page.getByLabel('Valor recebido (R$)').fill('2,00');
+          await page.getByLabel('Dia efetivo').fill('2025-12-31');
+          await page.getByText('Esse dia é anterior ao marco.').waitFor();
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await page.getByText('Receita registrada como pendente').waitFor();
+          await page.getByText('R$ 133,45').waitFor();
+          await page.getByText('Receita anterior ao marco').waitFor();
+          expect(
+            await page.getByText('pendente anterior ao marco').count(),
+          ).toBeGreaterThan(0);
+
+          forcedIncomeStatus = 400;
+          await page.getByLabel('Descrição').fill('Receita recusada');
+          await page.getByLabel('Valor recebido (R$)').fill('1,00');
+          await page.getByLabel('Dia efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await page.getByText('Dados inválidos. Corrija os campos.').waitFor();
+          forcedIncomeStatus = 404;
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await page.getByText('Household ou conta indisponível.').waitFor();
+          forcedIncomeStatus = 409;
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await page.getByText('Pedido em conflito.').waitFor();
+          expect(
+            await page
+              .getByRole('button', { name: 'Tentar novamente' })
+              .count(),
+          ).toBe(0);
+          await page
+            .getByRole('button', {
+              name: 'Descartar tentativa e conferir movimentos',
+            })
+            .click();
+          await page
+            .getByRole('button', { name: 'Conferi os movimentos' })
+            .click();
+          forcedIncomeStatus = null;
+
+          const incomePersistedWhilePending = new Promise<void>(
+            (resolvePersisted) => {
+              signalIncomePersisted = resolvePersisted;
+            },
+          );
+          holdIncomeResponse = true;
+          await page
+            .getByLabel('Descrição')
+            .fill('Receita com navegação pendente');
+          await page.getByLabel('Valor recebido (R$)').fill('3,00');
+          await page.getByLabel('Dia efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await incomePersistedWhilePending;
+          await page
+            .getByRole('link', { name: 'Other first-user household' })
+            .click();
+          releaseIncomeResponse?.();
+          await page
+            .getByRole('link', { name: 'Proxy invitation test' })
+            .click();
+          await page
+            .getByRole('button', { name: 'Conferi os movimentos' })
+            .waitFor();
+          expect(await page.getByLabel('Descrição').isDisabled()).toBe(true);
+          await page
+            .getByLabel('Conta para conferir')
+            .selectOption(primaryAccount.id);
+          await page
+            .getByRole('button', { name: 'Consultar movimentos' })
+            .click();
+          await page.getByText('Receita com navegação pendente').waitFor();
+          await page
+            .getByRole('button', { name: 'Conferi os movimentos' })
+            .click();
+
+          const incomeRequestsBeforeStorageFailure = incomeKeys.length;
+          await page.evaluate(() => {
+            const original = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+              if (key.startsWith('prumo-income-unconfirmed:')) {
+                throw new DOMException(
+                  'Storage unavailable',
+                  'QuotaExceededError',
+                );
+              }
+              original.call(this, key, value);
+            };
+          });
+          await page.getByLabel('Descrição').fill('Receita sem marcador');
+          await page.getByLabel('Valor recebido (R$)').fill('4,00');
+          await page.getByLabel('Dia efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar receita' }).click();
+          await page
+            .getByText('O navegador não permite preservar esta tentativa.')
+            .waitFor();
+          expect(incomeKeys).toHaveLength(incomeRequestsBeforeStorageFailure);
+          await page.reload();
+          await page.evaluate(() => {
+            const original = Storage.prototype.getItem;
+            Storage.prototype.getItem = function (key) {
+              if (key.startsWith('prumo-income-unconfirmed:')) {
+                throw new DOMException('Storage unavailable', 'SecurityError');
+              }
+              return original.call(this, key);
+            };
+            window.dispatchEvent(new Event('prumo-income-marker'));
+          });
+          await page.getByText('Armazenamento da aba indisponível.').waitFor();
+          expect(await page.getByLabel('Descrição').isDisabled()).toBe(true);
+          await page.reload();
+
           await page
             .getByLabel('Nome da conta')
             .fill('Conta com sessão revogada');
@@ -771,7 +1010,9 @@ test(
         firstCookie,
       );
       expect(firstFinance).toContain('Conta da primeira casa');
-      expect(firstFinance).toContain('R$ 123,45');
+      expect(firstFinance).toContain(
+        process.env.PRUMO_BROWSER_E2E === '1' ? 'R$ 136,45' : 'R$ 123,45',
+      );
       expect(firstFinance).not.toContain('Conta da segunda casa');
       const forgedSelector = await financePage(
         invitationHouseholdId,
@@ -884,6 +1125,7 @@ test(
         secondCookie,
       );
       expect(viewerFinance).not.toContain('Abrir conta');
+      expect(viewerFinance).not.toContain('Registrar receita recebida');
       const viewerCreate = await call(
         `/api/households/${invitationHouseholdId}/accounts`,
         'POST',
@@ -1039,6 +1281,7 @@ test(
         firstUsersOtherHouseholdId,
       ]) {
         if (!householdId) continue;
+        await removeFinanceEvents(householdId);
         await admin.query(
           'DELETE FROM finance.account_requests WHERE household_id = $1',
           [householdId],

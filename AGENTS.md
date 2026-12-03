@@ -27,3 +27,7 @@ O agente principal compreende a demanda, decide se delega, seleciona o especiali
 - Subagentes não ampliam o próprio escopo. Pedidos fora do papel voltam ao agente principal, que redistribui o trabalho. Decisões arquiteturais relevantes ficam visíveis para o usuário.
 - Em assuntos relevantes de arquitetura, segurança, backend, banco ou DevOps, explique decisão, motivo, alternativas, trade-offs e conceitos para estudo posterior. Não esconda essas decisões atrás da implementação.
 - Use as configurações nativas em `.codex/agents/` quando estiverem instaladas e validadas. Até lá, use os perfis transitórios em `agents/`; remova-os somente após validar os agentes nativos. Consulte `docs/collaboration/agents.md` para a arquitetura e o estado da migração.
+
+## Skills do projeto
+
+As skills em `skills/` orientam tarefas recorrentes e não substituem estas instruções nem as ADRs. Consulte o [catálogo](docs/collaboration/agents.md#skills-do-projeto) e leia o `SKILL.md` pertinente quando a tarefa corresponder ao seu escopo. O agente principal pode criar, ajustar, combinar ou remover skills quando houver benefício concreto ou obsolescência demonstrada; mantenha o catálogo e as referências atualizados na mesma mudança. Não crie skills para repetir regras gerais ou decisões de domínio, nem mantenha uma skill apenas por já existir.

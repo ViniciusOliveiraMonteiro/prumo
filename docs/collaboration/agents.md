@@ -45,6 +45,20 @@ O limite proposto é de três threads de subagentes abertas simultaneamente, al�
 
 O projeto usa os agentes também para aprender. Em mudanças relevantes de arquitetura, segurança, backend, banco ou DevOps, o principal deve tornar explícitos a decisão, o motivo, as alternativas, os trade-offs e os conceitos que merecem estudo. Uma proposta do `architect` não vira decisão aprovada só por ter sido escrita.
 
+## Skills do projeto
+
+Os perfis acima definem **quem** executa ou revisa; as skills em `../../skills/` orientam **como** conduzir um tipo de tarefa. Elas não autorizam decisões pendentes nem alteram permissões da sessão.
+
+| Skill | Uso |
+|---|---|
+| [`prumo-financial-slice`](../../skills/prumo-financial-slice/SKILL.md) | Delimitar uma mudança financeira pela ADR e por invariantes verificáveis. |
+| [`prumo-cross-app-contract`](../../skills/prumo-cross-app-contract/SKILL.md) | Alterar um fluxo que cruza web, API e contrato OpenAPI. |
+| [`prumo-adr-proposal`](../../skills/prumo-adr-proposal/SKILL.md) | Preparar uma decisão pendente sem marcá-la como aprovada. |
+
+As skills estão versionadas no repositório e podem ser lidas pelo caminho. Na nova sessão aberta na raiz em 2026-11-25, nenhuma das três apareceu no catálogo automático de skills; a leitura direta dos três `SKILL.md` funcionou e o validador `quick_validate.py` aprovou cada um. Portanto, a descoberta automática a partir de `skills/` continua indisponível neste ambiente. A pasta `.codex/` permanece protegida contra escrita. `AGENTS.md` fornece o roteiro de seleção por caminho até existir um mecanismo de instalação validado; não apresentar as skills locais como instaladas automaticamente.
+
+O catálogo é evolutivo. Crie uma skill quando um fluxo recorrente tiver orientação própria que melhore decisões ou reduza erros; refine a skill quando o uso mostrar uma lacuna concreta. Combine ou remova a skill quando seu escopo passar a se sobrepor a outra, a orientação ficar desatualizada ou ela apenas repetir `AGENTS.md`, ADRs ou guias. Antes de remover, confira referências e preserve em sua fonte principal qualquer informação ainda necessária. Atualize o catálogo e o quadro de execução na mesma mudança; valide as skills alteradas e os links locais. Essas manutenções não exigem aprovação adicional, salvo quando a ação subjacente exigir autorização por outro motivo.
+
 ## Estado da migração
 
 Em 2026-10-05, o CLI instalado era `0.160.0`, com `multi_agent` ativo e sem configuração de agentes neste projeto. Os modelos pedidos aparecem no catálogo incluído no CLI. O acesso da conta e o carregamento real dos quatro agentes ainda precisam ser validados depois que `.codex/config.toml` e `.codex/agents/*.toml` forem instalados manualmente. Não remover `agents/*.md` antes dessa validação.
