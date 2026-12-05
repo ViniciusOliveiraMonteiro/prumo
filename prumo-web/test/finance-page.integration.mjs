@@ -30,6 +30,8 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
   const apiRequests = [];
   const revoked = new Set();
   const deniedMovements = new Set();
+  const deniedCategories = new Set();
+  const failedCategoryNetwork = new Set();
   const api = createServer((request, response) => {
     const token = request.headers.cookie?.match(/__Host-sid=([^;]+)/)?.[1];
     const actor =
@@ -54,6 +56,16 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
           openingDate: "2026-01-01",
           openingBalanceCents: "10000",
           openingVersion: 1,
+        },
+      ]);
+    }
+    if (url.pathname === `/api/households/${householdId}/expense-categories`) {
+      if (failedCategoryNetwork.has(actor)) return response.destroy();
+      if (deniedCategories.has(actor)) return json(response, 404, {});
+      return json(response, 200, [
+        {
+          id: actor === "A" ? "category-a" : "category-b",
+          name: actor === "A" ? "Mercado Alice" : "Mercado Bruno",
         },
       ]);
     }
@@ -167,6 +179,8 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
     assert.match(alice, /Conta de Alice/);
     assert.match(alice, /R\$ 123,45/);
     assert.match(alice, /Receita Alice/);
+    assert.match(alice, /Mercado Alice/);
+    assert.doesNotMatch(alice, /Mercado Bruno/);
     assert.match(alice, /pendente anterior ao marco/);
     assert.match(alice, /Próxima página de movimentos/);
     assert.doesNotMatch(alice, /Conta de Bruno/);
@@ -189,6 +203,26 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
     );
     assert.doesNotMatch(unavailableMovements, /Conta de Alice|Receita Alice/);
     deniedMovements.delete("A");
+    deniedCategories.add("A");
+    const unavailableCategories = await page(householdA, "session-a");
+    assert.match(
+      unavailableCategories,
+      /Não foi possível consultar as categorias agora/,
+    );
+    assert.match(unavailableCategories, /Conta de Alice|Receita Alice/);
+    assert.doesNotMatch(
+      unavailableCategories,
+      /Registrar despesa debitada|Cadastrar categoria de despesa|Mercado Alice/,
+    );
+    deniedCategories.delete("A");
+    failedCategoryNetwork.add("A");
+    const unavailableCategoryNetwork = await page(householdA, "session-a");
+    assert.match(
+      unavailableCategoryNetwork,
+      /Não foi possível consultar as categorias agora/,
+    );
+    assert.match(unavailableCategoryNetwork, /Conta de Alice|Receita Alice/);
+    failedCategoryNetwork.delete("A");
 
     const brunoWithAliceSelector = await page(householdA, "session-b");
     assert.doesNotMatch(
@@ -205,6 +239,8 @@ test("financial HTML isolates sessions, household selectors and cache", async ()
 
     const bruno = await page(householdB, "session-b");
     assert.match(bruno, /Conta de Bruno/);
+    assert.match(bruno, /Mercado Bruno/);
+    assert.doesNotMatch(bruno, /Mercado Alice/);
     assert.match(bruno, /−R\$ 5,00/);
     assert.match(bruno, /saldo negativo/);
     assert.doesNotMatch(bruno, /Conta de Alice/);

@@ -47,6 +47,14 @@ async function removeFinanceEvents(householdId: string): Promise<void> {
       [householdId],
     );
     await cleanup.query(
+      'DELETE FROM finance.expense_requests WHERE household_id = $1',
+      [householdId],
+    );
+    await cleanup.query(
+      'DELETE FROM finance.category_requests WHERE household_id = $1',
+      [householdId],
+    );
+    await cleanup.query(
       'DELETE FROM finance.movements WHERE household_id = $1',
       [householdId],
     );
@@ -57,6 +65,10 @@ async function removeFinanceEvents(householdId: string): Promise<void> {
     await cleanup.query('DELETE FROM finance.events WHERE household_id = $1', [
       householdId,
     ]);
+    await cleanup.query(
+      'DELETE FROM finance.expense_categories WHERE household_id = $1',
+      [householdId],
+    );
     await cleanup.query('COMMIT');
   } catch (error) {
     await cleanup.query('ROLLBACK');
@@ -677,10 +689,16 @@ test(
           await page
             .getByRole('link', { name: 'Other first-user household' })
             .click();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('household'))
+            .toBe(firstUsersOtherHouseholdId);
           releaseHeldResponse?.();
           await page
             .getByRole('link', { name: 'Proxy invitation test' })
             .click();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('household'))
+            .toBe(invitationHouseholdId);
           await page
             .locator('.account-list li')
             .filter({ hasText: 'Conta de resposta incerta' })
@@ -695,7 +713,9 @@ test(
           await page
             .getByRole('button', { name: 'Conferi a lista de contas' })
             .click();
-          expect(await page.getByLabel('Nome da conta').isEnabled()).toBe(true);
+          await expect
+            .poll(() => page.getByLabel('Nome da conta').isEnabled())
+            .toBe(true);
           const requestsBeforeStorageFailure = requestKeys.length;
           await page.evaluate(() => {
             const original = Storage.prototype.setItem;
@@ -915,10 +935,16 @@ test(
           await page
             .getByRole('link', { name: 'Other first-user household' })
             .click();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('household'))
+            .toBe(firstUsersOtherHouseholdId);
           releaseIncomeResponse?.();
           await page
             .getByRole('link', { name: 'Proxy invitation test' })
             .click();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('household'))
+            .toBe(invitationHouseholdId);
           await page
             .getByRole('button', { name: 'Conferi os movimentos' })
             .waitFor();
@@ -970,6 +996,254 @@ test(
           expect(await page.getByLabel('Descrição').isDisabled()).toBe(true);
           await page.reload();
 
+          const categoryKeys: string[] = [];
+          let categoryResponseLost = false;
+          await page.route(
+            `**/api/households/${invitationHouseholdId}/expense-categories`,
+            async (route) => {
+              if (route.request().method() !== 'POST') return route.continue();
+              categoryKeys.push(
+                route.request().headers()['idempotency-key'] ?? '',
+              );
+              if (!categoryResponseLost) {
+                categoryResponseLost = true;
+                const response = await route.fetch();
+                expect(response.status()).toBe(201);
+                await route.fulfill({ status: 503, body: '' });
+              } else await route.continue();
+            },
+          );
+          await page.getByLabel('Nome da categoria').fill('Mercado E2E');
+          await page
+            .getByRole('button', { name: 'Cadastrar categoria' })
+            .click();
+          await page.getByRole('button', { name: 'Tentar novamente' }).click();
+          await page.getByText('Categoria registrada: Mercado E2E').waitFor();
+          expect(categoryKeys).toHaveLength(2);
+          expect(categoryKeys[0]).toBe(categoryKeys[1]);
+          await page
+            .getByLabel('Categoria', { exact: true })
+            .selectOption({ label: 'Mercado E2E' });
+
+          const expenseKeys: string[] = [];
+          let expenseResponseLost = false;
+          let forcedExpenseStatus: number | null = null;
+          let holdExpenseResponse = false;
+          let signalExpensePersisted: (() => void) | undefined;
+          let releaseExpenseResponse: (() => void) | undefined;
+          await page.route(
+            `**/api/households/${invitationHouseholdId}/transactions/expenses`,
+            async (route) => {
+              expenseKeys.push(
+                route.request().headers()['idempotency-key'] ?? '',
+              );
+              if (forcedExpenseStatus !== null) {
+                await route.fulfill({ status: forcedExpenseStatus, body: '' });
+                return;
+              }
+              if (holdExpenseResponse) {
+                holdExpenseResponse = false;
+                const response = await route.fetch();
+                expect(response.status()).toBe(201);
+                signalExpensePersisted?.();
+                await new Promise<void>((resolveRelease) => {
+                  releaseExpenseResponse = resolveRelease;
+                });
+                await route.fulfill({ status: 503, body: '' }).catch(() => {});
+                return;
+              }
+              if (!expenseResponseLost) {
+                expenseResponseLost = true;
+                const response = await route.fetch();
+                expect(response.status()).toBe(201);
+                expect(response.headers()['cache-control']).toContain(
+                  'no-store',
+                );
+                await route.fulfill({ status: 503, body: '' });
+              } else await route.continue();
+            },
+          );
+          await page
+            .getByLabel('Conta debitada')
+            .selectOption(primaryAccount.id);
+          await page.getByLabel('Descrição da despesa').fill('Despesa E2E');
+          await page.getByLabel('Valor debitado (R$)').fill('140,00');
+          await page.getByLabel('Dia do débito efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await page
+            .getByRole('button', { name: 'Tentar novamente' })
+            .waitFor();
+          await page.evaluate(() => {
+            Object.defineProperty(window, '__prumoOriginalGet', {
+              value: Storage.prototype.getItem,
+              configurable: true,
+            });
+            Storage.prototype.getItem = function (key) {
+              if (key.startsWith('prumo-expense-unconfirmed:'))
+                throw new DOMException('Storage unavailable', 'SecurityError');
+              return (
+                window as unknown as {
+                  __prumoOriginalGet: typeof Storage.prototype.getItem;
+                }
+              ).__prumoOriginalGet.call(this, key);
+            };
+            window.dispatchEvent(new Event('prumo-finance-command-marker'));
+          });
+          await page
+            .getByText(
+              'Armazenamento da aba indisponível. O envio está bloqueado.',
+            )
+            .waitFor();
+          expect(
+            await page
+              .getByRole('button', { name: 'Tentar novamente' })
+              .isDisabled(),
+          ).toBe(true);
+          expect(expenseKeys).toHaveLength(1);
+          await page.evaluate(() => {
+            Storage.prototype.getItem = (
+              window as unknown as {
+                __prumoOriginalGet: typeof Storage.prototype.getItem;
+              }
+            ).__prumoOriginalGet;
+            window.dispatchEvent(new Event('prumo-finance-command-marker'));
+          });
+          await page.getByRole('button', { name: 'Tentar novamente' }).click();
+          await page
+            .getByText('Evento registrado:', { exact: false })
+            .last()
+            .waitFor();
+          expect(expenseKeys).toHaveLength(2);
+          expect(expenseKeys[0]).toBe(expenseKeys[1]);
+          await page.getByText('Despesa E2E').waitFor();
+          await page.getByLabel('Saldo em').fill('2026-02-01');
+          await page
+            .getByRole('button', { name: 'Consultar', exact: true })
+            .click();
+          await page.getByText('saldo negativo', { exact: false }).waitFor();
+          const expenseMovements = await call(
+            `/api/households/${invitationHouseholdId}/accounts/${primaryAccount.id}/movements`,
+            'GET',
+            undefined,
+            firstCookie,
+          );
+          expect(expenseMovements.status).toBe(200);
+          expect(
+            (
+              JSON.parse(expenseMovements.body) as {
+                items: Array<{
+                  description: string;
+                  movementAmountCents: string;
+                }>;
+              }
+            ).items.filter(
+              (item) =>
+                item.description === 'Despesa E2E' &&
+                item.movementAmountCents === '-14000',
+            ),
+          ).toHaveLength(1);
+          await page
+            .getByLabel('Descrição da despesa')
+            .fill('Despesa anterior ao marco');
+          await page.getByLabel('Valor debitado (R$)').fill('2,00');
+          await page.getByLabel('Dia do débito efetivo').fill('2025-12-31');
+          await page
+            .getByText('sem alterar o saldo nem reconhecer despesa')
+            .waitFor();
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await page.getByText('Despesa anterior ao marco').waitFor();
+          forcedExpenseStatus = 400;
+          await page
+            .getByLabel('Descrição da despesa')
+            .fill('Despesa recusada');
+          await page.getByLabel('Valor debitado (R$)').fill('1,00');
+          await page.getByLabel('Dia do débito efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await page
+            .getByText('Dados inválidos. Corrija os campos.')
+            .last()
+            .waitFor();
+          forcedExpenseStatus = 404;
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await page.getByText('Household ou recurso indisponível.').waitFor();
+          forcedExpenseStatus = 409;
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await page
+            .getByText('Pedido em conflito. Confira os registros')
+            .waitFor();
+          await page
+            .getByRole('button', {
+              name: 'Descartar tentativa e conferir movimentos',
+            })
+            .last()
+            .click();
+          await page
+            .getByRole('button', { name: 'Conferi os movimentos' })
+            .last()
+            .click();
+          forcedExpenseStatus = null;
+          const expenseRequestsBeforeStorageFailure = expenseKeys.length;
+          await page.evaluate(() => {
+            const original = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+              if (key.startsWith('prumo-expense-unconfirmed:'))
+                throw new DOMException('Storage unavailable', 'SecurityError');
+              return original.call(this, key, value);
+            };
+          });
+          await page
+            .getByLabel('Descrição da despesa')
+            .fill('Despesa sem storage');
+          await page.getByLabel('Valor debitado (R$)').fill('1,00');
+          await page.getByLabel('Dia do débito efetivo').fill('2026-02-01');
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await page
+            .getByText('O navegador não permite preservar esta tentativa.')
+            .waitFor();
+          expect(expenseKeys).toHaveLength(expenseRequestsBeforeStorageFailure);
+          await page.reload();
+          const expensePersistedWhilePending = new Promise<void>(
+            (resolvePersisted) => {
+              signalExpensePersisted = resolvePersisted;
+            },
+          );
+          holdExpenseResponse = true;
+          await page
+            .getByLabel('Descrição da despesa')
+            .fill('Despesa com navegação pendente');
+          await page.getByLabel('Valor debitado (R$)').fill('1,00');
+          await page.getByLabel('Dia do débito efetivo').fill('2025-12-31');
+          await page.getByRole('button', { name: 'Registrar despesa' }).click();
+          await expensePersistedWhilePending;
+          await page
+            .getByRole('link', { name: 'Other first-user household' })
+            .click();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('household'))
+            .toBe(firstUsersOtherHouseholdId);
+          releaseExpenseResponse?.();
+          await page
+            .getByRole('link', { name: 'Proxy invitation test' })
+            .click();
+          await expect
+            .poll(() => new URL(page.url()).searchParams.get('household'))
+            .toBe(invitationHouseholdId);
+          await page.getByText('Despesa com navegação pendente').waitFor();
+          await page
+            .getByRole('button', { name: 'Conferi os movimentos' })
+            .last()
+            .waitFor();
+          expect(
+            await page.getByLabel('Descrição da despesa').isDisabled(),
+          ).toBe(true);
+          await page
+            .getByRole('button', { name: 'Conferi os movimentos' })
+            .last()
+            .click();
+          await expect
+            .poll(() => page.getByLabel('Descrição da despesa').isEnabled())
+            .toBe(true);
+
           await page
             .getByLabel('Nome da conta')
             .fill('Conta com sessão revogada');
@@ -1011,7 +1285,7 @@ test(
       );
       expect(firstFinance).toContain('Conta da primeira casa');
       expect(firstFinance).toContain(
-        process.env.PRUMO_BROWSER_E2E === '1' ? 'R$ 136,45' : 'R$ 123,45',
+        process.env.PRUMO_BROWSER_E2E === '1' ? '−R$ 3,55' : 'R$ 123,45',
       );
       expect(firstFinance).not.toContain('Conta da segunda casa');
       const forgedSelector = await financePage(
@@ -1126,6 +1400,8 @@ test(
       );
       expect(viewerFinance).not.toContain('Abrir conta');
       expect(viewerFinance).not.toContain('Registrar receita recebida');
+      expect(viewerFinance).not.toContain('Cadastrar categoria de despesa');
+      expect(viewerFinance).not.toContain('Registrar despesa debitada');
       const viewerCreate = await call(
         `/api/households/${invitationHouseholdId}/accounts`,
         'POST',

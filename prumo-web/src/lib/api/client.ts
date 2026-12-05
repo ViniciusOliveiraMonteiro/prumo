@@ -45,3 +45,24 @@ export interface CreateIncomeClient {
     input: CreateIncomeInput,
   ): Promise<ApiResult<IncomeCreated>>;
 }
+
+export type CreateCategoryInput = { name: string };
+export type CategoryCreated = { id: string; name: string };
+export type CreateExpenseInput = CreateIncomeInput & { categoryId: string };
+export type ExpenseCreated = IncomeCreated & { categoryId: string };
+
+export interface CreateCategoryClient {
+  create(
+    householdId: string,
+    key: string,
+    input: CreateCategoryInput,
+  ): Promise<ApiResult<CategoryCreated>>;
+}
+
+export interface CreateExpenseClient {
+  create(
+    householdId: string,
+    key: string,
+    input: CreateExpenseInput,
+  ): Promise<ApiResult<ExpenseCreated>>;
+}

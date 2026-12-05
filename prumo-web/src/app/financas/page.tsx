@@ -3,6 +3,8 @@ import { formatCents, readFinances } from "../../lib/finance/read-finances";
 import { serverReadClient } from "../../lib/api/session";
 import { AccountCreateForm } from "./AccountCreateForm";
 import { IncomeCreateForm } from "./IncomeCreateForm";
+import { CategoryCreateForm } from "./CategoryCreateForm";
+import { ExpenseCreateForm } from "./ExpenseCreateForm";
 import type { components } from "../../lib/api/generated";
 
 export const dynamic = "force-dynamic";
@@ -29,13 +31,23 @@ export default async function FinancePage({ searchParams }: Props) {
       ? (data.accounts.find(({ account }) => account.id === params.account)
           ?.account ?? data.accounts[0]?.account)
       : undefined;
-  const movementResult =
+  type Category = components["schemas"]["CategoryResponse"];
+  const [movementResult, categoryResult] = await Promise.all([
     data.kind === "ready" && data.household && selectedAccount
-      ? await serverReadClient().get<MovementPage>(
+      ? serverReadClient().get<MovementPage>(
           `/api/households/${data.household.id}/accounts/${selectedAccount.id}/movements?limit=100${params.cursor && params.account === selectedAccount.id ? `&cursor=${encodeURIComponent(params.cursor)}` : ""}`,
         )
-      : null;
+      : null,
+    data.kind === "ready" && data.household
+      ? serverReadClient()
+          .get<Category[]>(
+            `/api/households/${data.household.id}/expense-categories`,
+          )
+          .catch(() => ({ status: 503, data: null }))
+      : null,
+  ]);
   const movements = movementResult?.data ?? null;
+  const categories = categoryResult?.data ?? null;
   const nextParams = new URLSearchParams();
   if (data.kind === "ready" && data.household)
     nextParams.set("household", data.household.id);
@@ -43,7 +55,11 @@ export default async function FinancePage({ searchParams }: Props) {
   if (selectedAccount) nextParams.set("account", selectedAccount.id);
   if (movements?.nextCursor) nextParams.set("cursor", movements.nextCursor);
 
-  if (data.kind === "signed-out" || movementResult?.status === 401) {
+  if (
+    data.kind === "signed-out" ||
+    movementResult?.status === 401 ||
+    categoryResult?.status === 401
+  ) {
     return (
       <main className="finance-page">
         <h1>Finanças</h1>
@@ -138,19 +154,67 @@ export default async function FinancePage({ searchParams }: Props) {
                 </ul>
               )}
               {data.household.role !== "VIEWER" && (
-                <AccountCreateForm
-                  key={data.household.id}
-                  householdId={data.household.id}
-                />
+                <>
+                  <AccountCreateForm
+                    key={data.household.id}
+                    householdId={data.household.id}
+                  />
+                  {categories && (
+                    <CategoryCreateForm
+                      key={data.household.id}
+                      householdId={data.household.id}
+                    />
+                  )}
+                </>
+              )}
+              {categoryResult && categories === null && (
+                <p role="alert">
+                  Não foi possível consultar as categorias agora. Contas e
+                  movimentos continuam disponíveis.
+                </p>
+              )}
+              {categories && (
+                <section
+                  aria-labelledby="categories-title"
+                  className="create-account"
+                >
+                  <h2 id="categories-title">Categorias e conferência</h2>
+                  <p>
+                    Atualize a página para conferir uma tentativa incerta de
+                    cadastro. Nomes iguais podem identificar categorias
+                    distintas.
+                  </p>
+                  {categories.length === 0 ? (
+                    <p>Nenhuma categoria cadastrada.</p>
+                  ) : (
+                    <ul>
+                      {categories.map((category) => (
+                        <li key={category.id}>
+                          {category.name} · <code>{category.id}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
               )}
               {data.accounts.length > 0 && (
                 <>
                   {data.household.role !== "VIEWER" && (
-                    <IncomeCreateForm
-                      key={data.household.id}
-                      householdId={data.household.id}
-                      accounts={data.accounts.map(({ account }) => account)}
-                    />
+                    <>
+                      <IncomeCreateForm
+                        key={data.household.id}
+                        householdId={data.household.id}
+                        accounts={data.accounts.map(({ account }) => account)}
+                      />
+                      {categories && (
+                        <ExpenseCreateForm
+                          key={data.household.id}
+                          householdId={data.household.id}
+                          accounts={data.accounts.map(({ account }) => account)}
+                          categories={categories}
+                        />
+                      )}
+                    </>
                   )}
                   <section
                     aria-labelledby="movements-title"
@@ -202,12 +266,28 @@ export default async function FinancePage({ searchParams }: Props) {
                             {movements.items.map((item) => (
                               <li key={item.movementId}>
                                 <div>
-                                  <strong>{item.description}</strong>
+                                  <strong>
+                                    {item.type === "DIRECT_EXPENSE"
+                                      ? "Despesa"
+                                      : item.type === "RECEIVED_INCOME"
+                                        ? "Receita"
+                                        : "Movimento"}
+                                    : {item.description}
+                                  </strong>
                                   <small>
                                     {item.effectiveDate} · ordem de registro{" "}
                                     {item.sequence}
                                   </small>
                                   <small>Evento: {item.eventId}</small>
+                                  {item.categoryId && (
+                                    <small>
+                                      Categoria:{" "}
+                                      {categories?.find(
+                                        (category) =>
+                                          category.id === item.categoryId,
+                                      )?.name ?? item.categoryId}
+                                    </small>
+                                  )}
                                 </div>
                                 <span>
                                   {formatCents(item.movementAmountCents)} ·{" "}

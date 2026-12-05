@@ -64,6 +64,7 @@ export function useCreateAccount(
 ) {
   const router = useRouter();
   const active = useRef(true);
+  const requestGeneration = useRef(0);
   const [name, setName] = useState("");
   const [openingDate, setOpeningDate] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
@@ -108,13 +109,14 @@ export function useCreateAccount(
     setAttempt(current);
     setPending(true);
     setMessage(null);
+    const generation = ++requestGeneration.current;
     try {
       const status = await client.create(
         householdId,
         current.key,
         current.input,
       );
-      if (!active.current) return;
+      if (!active.current || generation !== requestGeneration.current) return;
       if (status === 201) {
         setName("");
         setOpeningDate("");
@@ -163,17 +165,20 @@ export function useCreateAccount(
         );
       }
     } catch {
-      if (!active.current) return;
+      if (!active.current || generation !== requestGeneration.current) return;
       setUncertain(true);
       setMessage(
         "Não foi possível confirmar a criação. Tente novamente com os mesmos dados ou confira a lista.",
       );
     } finally {
-      if (active.current) setPending(false);
+      if (active.current && generation === requestGeneration.current)
+        setPending(false);
     }
   }
 
   function discard() {
+    requestGeneration.current += 1;
+    setPending(false);
     setAttempt(null);
     setUncertain(false);
     setConflict(false);
@@ -185,8 +190,14 @@ export function useCreateAccount(
   }
 
   function acknowledgeReconciliation() {
+    requestGeneration.current += 1;
+    setPending(false);
+    setAttempt(null);
+    setUncertain(false);
+    setConflict(false);
     clearMarker(householdId);
     setMessage(null);
+    window.location.reload();
   }
 
   return {

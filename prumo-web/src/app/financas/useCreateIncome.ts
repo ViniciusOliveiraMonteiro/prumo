@@ -187,8 +187,12 @@ export function useCreateIncome(
     router.refresh();
   }
   function acknowledgeReconciliation() {
+    setAttempt(null);
+    setUncertain(false);
+    setConflict(false);
     clearMarker(householdId);
     setMessage(null);
+    window.location.reload();
   }
 
   return {
